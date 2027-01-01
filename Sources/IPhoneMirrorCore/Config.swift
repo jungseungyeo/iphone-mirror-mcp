@@ -10,10 +10,12 @@ public struct Config: Sendable, Equatable {
   public var jpegQuality = 50
   /// App names `open_app` and `tap_text` refuse to touch (case-insensitive).
   public var blockedApps: [String] = []
+  /// On-screen text labels `tap_text` refuses to tap (e.g. photo deletion confirmations).
+  public var blockedTapTexts: [String] = []
   /// Extra trim, in window points, applied after the automatic crop of the window frame.
   public var cropInsets = Insets()
-  /// Vision languages. Fast OCR is Latin-only; Cyrillic needs `accurate: true` and e.g. "ru-RU".
-  public var ocrLanguages = ["en-US"]
+  /// Vision languages. Korean + English first so Korean iOS/YouTube UI reads accurately by default.
+  public var ocrLanguages = ["ko-KR", "en-US"]
   /// Titles of the iPhone Mirroring menu items; used before falling back to ⌘1/⌘2/⌘3.
   public var menuHome = "Home Screen"
   public var menuAppSwitcher = "App Switcher"
@@ -61,7 +63,7 @@ public struct Config: Sendable, Equatable {
 extension Config: Decodable {
   enum CodingKeys: String, CodingKey {
     case bundleID = "bundle_id", defaultWidth = "default_width", jpegQuality = "jpeg_quality"
-    case blockedApps = "blocked_apps", cropInsets = "crop_insets", ocrLanguages = "ocr_languages"
+    case blockedApps = "blocked_apps", blockedTapTexts = "blocked_tap_texts", cropInsets = "crop_insets", ocrLanguages = "ocr_languages"
     case menuHome = "menu_home", menuAppSwitcher = "menu_app_switcher", menuSpotlight = "menu_spotlight"
     case stableIntervalMs = "stable_interval_ms", stableTimeoutMs = "stable_timeout_ms"
     case restoreMouse = "restore_mouse", background, idleMs = "idle_ms"
@@ -74,6 +76,7 @@ extension Config: Decodable {
     defaultWidth = try c.decodeIfPresent(Int.self, forKey: .defaultWidth) ?? d.defaultWidth
     jpegQuality = try c.decodeIfPresent(Int.self, forKey: .jpegQuality) ?? d.jpegQuality
     blockedApps = try c.decodeIfPresent([String].self, forKey: .blockedApps) ?? d.blockedApps
+    blockedTapTexts = try c.decodeIfPresent([String].self, forKey: .blockedTapTexts) ?? d.blockedTapTexts
     cropInsets = try c.decodeIfPresent(Insets.self, forKey: .cropInsets) ?? d.cropInsets
     ocrLanguages = try c.decodeIfPresent([String].self, forKey: .ocrLanguages) ?? d.ocrLanguages
     menuHome = try c.decodeIfPresent(String.self, forKey: .menuHome) ?? d.menuHome

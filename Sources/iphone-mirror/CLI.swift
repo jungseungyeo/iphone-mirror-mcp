@@ -8,7 +8,7 @@ USAGE
   iphone-mirror <command> [args] [--flags]
 
 COMMANDS
-  status                         permissions, window and mirroring state
+  status [--json]                permissions, window and mirroring state (JSON with --json)
   permissions                    show the macOS permission prompts for the host app
   launch                         open/focus iPhone Mirroring, wait for the phone
   screenshot [-o FILE]           save a screenshot   --width N --region x,y,w,h --gray --png
@@ -98,6 +98,11 @@ func runCLI(_ argv: [String], controller c: Controller) async -> Int32 {
     case "sleep":
       try await Task.sleep(for: .milliseconds(Int(try a.num(0))))
     case "status":
+      if a.has("json") {
+        let res = await c.statusJSON()
+        print(res.json)
+        return res.ok ? 0 : 1
+      }
       print(await c.status())
     case "permissions":
       Permissions.request()

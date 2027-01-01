@@ -211,7 +211,17 @@ let contentSize = CGSize(width: 330, height: 716)
   }
 
   @Test func missingFileIsDefault() throws {
-    #expect(try Config.load(path: "/nonexistent/config.json") == Config())
+    let d = try Config.load(path: "/nonexistent/config.json")
+    #expect(d == Config())
+    #expect(d.ocrLanguages == ["ko-KR", "en-US"])
+  }
+
+  @Test func blockedTapTextsProtectsPhotos() throws {
+    let json = #"{"blocked_tap_texts":["사진 삭제","Delete Video"]}"#
+    let c = try JSONDecoder().decode(Config.self, from: Data(json.utf8))
+    #expect(Safety.isBlocked("사진 삭제", blocked: c.blockedTapTexts))
+    #expect(Safety.isBlocked("delete video", blocked: c.blockedTapTexts))
+    #expect(!Safety.isBlocked("사운드 추가", blocked: c.blockedTapTexts))
   }
 
   @Test func invalidFileThrows() throws {

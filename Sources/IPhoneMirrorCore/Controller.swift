@@ -144,6 +144,110 @@ public actor Controller {
     return out.joined(separator: "\n")
   }
 
+  public struct StatusReport: Encodable, Sendable {
+    public var ok: Bool
+    public var mirrored: Bool
+    public var mirrorState: String
+    public var fallbackToken: String
+    public var screenRecording: Bool
+    public var accessibility: Bool
+    public var hostApp: String
+    public var appInstalled: Bool
+    public var appRunning: Bool
+    public var macLocked: Bool
+    public var viewWidth: Int
+    public var viewHeight: Int
+    public var windowText: String
+
+    enum CodingKeys: String, CodingKey {
+      case ok, mirrored
+      case mirrorState = "mirror_state"
+      case fallbackToken = "fallback_token"
+      case screenRecording = "screen_recording"
+      case accessibility
+      case hostApp = "host_app"
+      case appInstalled = "app_installed"
+      case appRunning = "app_running"
+      case macLocked = "mac_locked"
+      case viewWidth = "view_width"
+      case viewHeight = "view_height"
+      case windowText = "window_text"
+    }
+  }
+
+  /// Structured 0-token healthcheck report for Flow Studio and automation pipelines.
+  public func statusReport() async -> StatusReport {
+    let host = Permissions.hostApp()
+    let sr = Permissions.screenRecording
+    let ax = Permissions.accessibility
+    let installed = WindowLocator.appURL(config.bundleID) != nil
+    let running = installed && WindowLocator.runningApp(config.bundleID) != nil
+    let locked = Safety.macLocked()
+
+    var r = StatusReport(
+      ok: false, mirrored: false, mirrorState: "unknown", fallbackToken: "FALLBACK_REQUIRED(unknown)",
+      screenRecording: sr, accessibility: ax, hostApp: host,
+      appInstalled: installed, appRunning: running, macLocked: locked,
+      viewWidth: 0, viewHeight: 0, windowText: ""
+    )
+
+    if !installed {
+      r.mirrorState = "app_not_installed"
+      r.fallbackToken = "FALLBACK_REQUIRED(mirroring_app_not_installed)"
+      return r
+    }
+    if locked {
+      r.mirrorState = "screen_locked"
+      r.fallbackToken = "FALLBACK_REQUIRED(screen_locked)"
+      return r
+    }
+    if !running {
+      r.mirrorState = "app_not_running"
+      r.fallbackToken = "FALLBACK_REQUIRED(mirroring_app_not_running)"
+      return r
+    }
+    if !sr {
+      r.mirrorState = "missing_screen_recording_permission"
+      r.fallbackToken = "FALLBACK_REQUIRED(missing_screen_recording_permission)"
+      return r
+    }
+    do {
+      let f = try await frame(requirePhone: false)
+      if let axMsg = Safety.windowMessage(pid: f.win.pid), !axMsg.isEmpty {
+        r.mirrorState = "not_mirroring"
+        r.windowText = axMsg
+        r.fallbackToken = "FALLBACK_REQUIRED(mirroring_disconnected)"
+        return r
+      }
+      if looksLikePhone(CGSize(width: f.content.w, height: f.content.h)) {
+        let v = currentView(f)
+        r.mirrored = true
+        r.mirrorState = "connected"
+        r.viewWidth = v.width
+        r.viewHeight = v.height
+        r.ok = sr && ax
+        r.fallbackToken = r.ok ? "OK" : "FALLBACK_REQUIRED(missing_accessibility_permission)"
+      } else {
+        r.mirrorState = "not_mirroring"
+        r.windowText = windowText(f.image)
+        r.fallbackToken = "FALLBACK_REQUIRED(mirroring_disconnected)"
+      }
+    } catch {
+      r.mirrorState = "window_error"
+      r.windowText = "\(error)"
+      r.fallbackToken = "FALLBACK_REQUIRED(mirroring_window_error)"
+    }
+    return r
+  }
+
+  public func statusJSON() async -> (json: String, ok: Bool) {
+    let report = await statusReport()
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    let str = (try? String(data: enc.encode(report), encoding: .utf8)) ?? "{}"
+    return (str, report.ok)
+  }
+
   public func launch() async throws -> String {
     if WindowLocator.runningApp(config.bundleID) == nil {
       guard let url = WindowLocator.appURL(config.bundleID) else { throw MirrorError.appNotInstalled(config.bundleID) }
@@ -395,7 +499,7 @@ public actor Controller {
   }
 
   public func tapText(_ text: String, index: Int?, _ o: ActOptions = .init()) async throws -> ActionResult {
-    if Safety.isBlocked(text, blocked: config.blockedApps) { throw MirrorError.blocked(text) }
+    if Safety.isBlocked(text, blocked: config.blockedApps + config.blockedTapTexts) { throw MirrorError.blocked(text) }
     let (v, boxes, found) = try await matches(text, exact: false)
     if found.isEmpty { throw MirrorError.noMatch(text, seen: boxes.map(\.text)) }
     guard let hit = TextMatch.pick(text, from: found, boxes: boxes, index: index) else {
@@ -471,11 +575,12 @@ public actor Controller {
 
   /// Uses the iPhone Mirroring menu item when Accessibility can find it, else ⌘1/⌘2/⌘3.
   public func menu(_ action: MenuAction, _ o: ActOptions = .init()) async throws -> ActionResult {
-    let (title, key): (String, CGKeyCode) = switch action {
-    case .home: (config.menuHome, 18)
-    case .appSwitcher: (config.menuAppSwitcher, 19)
-    case .spotlight: (config.menuSpotlight, 20)
+    let (titles, key): ([String], CGKeyCode) = switch action {
+    case .home: ([config.menuHome, "홈 화면", "Home Screen"], 18)
+    case .appSwitcher: ([config.menuAppSwitcher, "앱 전환기", "App Switcher"], 19)
+    case .spotlight: ([config.menuSpotlight, "Spotlight"], 20)
     }
+    let title = titles[0]
     let geo = try await geometry()
     let how = Box("menu")
     // Pressed with focus even in background mode: without it iPhone Mirroring ignores the
@@ -483,7 +588,7 @@ public actor Controller {
     func press() async throws -> ActionResult {
       try await act(geo, o) { g in
         try g.check()
-        if !Input.pressMenuItem(pid: geo.win.pid, title: title) {
+        if !titles.contains(where: { Input.pressMenuItem(pid: geo.win.pid, title: $0) }) {
           how.value = "shortcut"
           Input.key(key, flags: .maskCommand)
         }
