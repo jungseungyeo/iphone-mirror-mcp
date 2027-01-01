@@ -23,6 +23,7 @@ COMMANDS
   key NAME                       return, delete, escape, tab, space, up, down, left, right, cmd+<key>
   home | app-switcher | spotlight
   open-app NAME                  open an app via Spotlight
+  dismiss-sheet                  dismiss macOS iPhone Mirroring camera/mic notice sheet ("확인"/"OK")
   wait-text TEXT [--timeout MS]  wait until text appears ("a|b" waits for either)
   run "STEP" "STEP" ...           run several steps in one process, e.g. run "tap 160 644 --no-wait" "sleep 300" "home"
   sleep MS                       pause (useful inside run)
@@ -149,6 +150,8 @@ func runCLI(_ argv: [String], controller c: Controller) async -> Int32 {
       print(try await c.menu(.spotlight, opts).text)
     case "open-app":
       print(try await c.openApp(try a.str(0, "app name")).text)
+    case "dismiss-sheet":
+      print(try await c.dismissSheet())
     case "wait-text":
       print(try await c.waitForText(try a.str(0, "text"), timeoutMs: a.int("timeout") ?? 5000))
     default:

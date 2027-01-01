@@ -213,7 +213,7 @@ public actor Controller {
     }
     do {
       let f = try await frame(requirePhone: false)
-      if let axMsg = Safety.windowMessage(pid: f.win.pid), !axMsg.isEmpty {
+      if let axMsg = Safety.windowMessage(pid: f.win.pid), !axMsg.isEmpty, Safety.isBlockingWindowMessage(axMsg) {
         r.mirrorState = "not_mirroring"
         r.windowText = axMsg
         r.fallbackToken = "FALLBACK_REQUIRED(mirroring_disconnected)"
@@ -336,8 +336,12 @@ public actor Controller {
     return "{\"view\":[\(v.width),\(v.height)],\"fields\":\(fields),\"items\":[\(items.joined(separator: ","))]}"
   }
 
-  /// Fast OCR first; retries in accurate mode when nothing matches.
+  /// Fast OCR first for ASCII-only queries; skip directly to accurate OCR when the query contains CJK/Korean.
   private func matches(_ text: String, exact: Bool) async throws -> (ViewMapping, [TextBox], [TextBox]) {
+    if OCR.hasCJK(text) {
+      let (v, boxes) = try await ocr(accurate: true)
+      return (v, boxes, TextMatch.find(text, in: boxes, exact: exact))
+    }
     var (v, boxes) = try await ocr(accurate: false)
     var found = TextMatch.find(text, in: boxes, exact: exact)
     if found.isEmpty {
@@ -357,20 +361,25 @@ public actor Controller {
   /// `text` may list alternatives separated by "|"; the first one seen wins.
   public func waitForText(_ text: String, timeoutMs: Int) async throws -> String {
     let wanted = text.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    let needsAccurate = OCR.hasCJK(text)
     func hit(_ boxes: [TextBox]) -> TextBox? {
       for w in wanted { if let h = TextMatch.find(w, in: boxes, exact: false).first { return h } }
       return nil
     }
     let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
     repeat {
-      let (_, boxes) = try await ocr(accurate: false)
+      let (_, boxes) = try await ocr(accurate: needsAccurate)
       if let h = hit(boxes) { return "found \(json(h.text)) at \(h.center.x),\(h.center.y)" }
       if CGEventSource.keyState(.hidSystemState, key: 53) { throw MirrorError.aborted("Esc pressed") }
       try await Task.sleep(for: .milliseconds(250))
     } while Date() < deadline
-    // Fast OCR misreads small or stylised text; one accurate pass before giving up.
+    if !needsAccurate {
+      // Fast OCR misreads small or stylised text; one accurate pass before giving up.
+      let (_, boxes) = try await ocr(accurate: true)
+      if let h = hit(boxes) { return "found \(json(h.text)) at \(h.center.x),\(h.center.y)" }
+      throw MirrorError.timeout("timeout: \"\(text)\" not seen in \(timeoutMs) ms. Visible: " + boxes.map(\.text).prefix(25).joined(separator: " | "))
+    }
     let (_, boxes) = try await ocr(accurate: true)
-    if let h = hit(boxes) { return "found \(json(h.text)) at \(h.center.x),\(h.center.y)" }
     throw MirrorError.timeout("timeout: \"\(text)\" not seen in \(timeoutMs) ms. Visible: " + boxes.map(\.text).prefix(25).joined(separator: " | "))
   }
 
@@ -409,7 +418,9 @@ public actor Controller {
   /// into touches, and only while it is frontmost, so focus has to be borrowed.
   private func act(_ geo: Geometry, _ o: ActOptions, _ body: (AbortGuard) async throws -> Void) async throws -> ActionResult {
     try Permissions.requireAccessibility()
-    if let message = Safety.windowMessage(pid: geo.win.pid) { throw MirrorError.notMirroring(message) }
+    if let message = Safety.windowMessage(pid: geo.win.pid), Safety.isBlockingWindowMessage(message) {
+      throw MirrorError.notMirroring(message)
+    }
     let saved = Input.cursor()
     let front = Safety.frontmostPid()
     let back = config.background && front != geo.win.pid ? front : nil
@@ -492,6 +503,26 @@ public actor Controller {
     return Capture.thumb(crop)
   }
 
+  /// Dismisses macOS iPhone Mirroring feature sheets (e.g. "iPhone 카메라를 Mac에서 사용할 수 없습니다.").
+  public func dismissSheet() async throws -> String {
+    try Permissions.requireAccessibility()
+    let win = try await WindowLocator.locate(config.bundleID)
+    guard let msg = Safety.windowMessage(pid: win.pid), !msg.isEmpty else {
+      return "ok: no sheet"
+    }
+    guard !Safety.isBlockingWindowMessage(msg) else {
+      throw MirrorError.notMirroring(msg)
+    }
+    if Input.pressSheetButton(pid: win.pid, titles: ["확인", "OK", "닫기", "Close"]) {
+      try? await Task.sleep(for: .milliseconds(300))
+      return "ok: dismissed sheet via AXButton (\(msg))"
+    }
+    // macOS native sheets on iPhone Mirroring accept Return to confirm the default blue button.
+    _ = try await pressKey("return")
+    try? await Task.sleep(for: .milliseconds(300))
+    return "ok: dismissed sheet via Return (\(msg))"
+  }
+
   public func tap(x: Double, y: Double, normalized: Bool, _ o: ActOptions = .init()) async throws -> ActionResult {
     let geo = try await geometry()
     let p = try point(currentView(geo), geo, x: x, y: y, normalized: normalized)
@@ -550,8 +581,8 @@ public actor Controller {
 
   public func typeText(_ text: String, method: TypeMethod, _ o: ActOptions = .init()) async throws -> ActionResult {
     let geo = try await geometry()
-    // iPhone Mirroring's Edit › Paste is disabled, so non-ASCII goes as Unicode key events.
-    let m: TypeMethod = method == .auto ? (Keys.typable(text) ? .keys : .unicode) : method
+    // Default .auto to .unicode so non-US/Korean IME layouts never garble ASCII (e.g. "YouTube" -> "ㅛㅐㅕㅆㅕㅠㄷ").
+    let m: TypeMethod = method == .auto ? .unicode : method
     var r = try await act(geo, o) { g in
       switch m {
       case .keys, .auto: try await Input.typeKeys(text, guard: g)
@@ -640,6 +671,9 @@ public actor Controller {
 
   private func openAppOnce(_ name: String) async throws -> ActionResult {
     _ = try await menu(.spotlight)
+    // Clear any leftover Spotlight query before typing
+    _ = try? await pressKey("cmd+a", ActOptions(wait: false))
+    _ = try? await pressKey("delete", ActOptions(wait: false))
     _ = try await typeText(name, method: .auto)
     // Spotlight fills its results asynchronously: wait until the name is listed in two
     // polls in a row, let the Top Hit settle, then Return opens it. (Tapping a match is
@@ -647,20 +681,47 @@ public actor Controller {
     // background, including this app's own icon label.)
     let deadline = Date().addingTimeInterval(4)
     var seenBefore = false, ready = false
+    var appHit: TextBox?
+    var lastView: ViewMapping?
     while Date() < deadline, !ready {
       try await Task.sleep(for: .milliseconds(300))
-      let (_, boxes) = try await ocr(accurate: true)
-      let seen = !TextMatch.find(name, in: boxes, exact: true).isEmpty
+      let (v, boxes) = try await ocr(accurate: true)
+      let exactMatches = TextMatch.find(name, in: boxes, exact: true)
+      // Find section headers ("앱"/"Applications" vs "설정"/"Settings") so we never tap a Settings entry
+      let appsHeaderY = boxes.first(where: {
+        let t = TextMatch.normalize($0.text)
+        return (t == "앱" || t == "applications" || t == "apps") && $0.rect.x < Double(v.width) * 0.35
+      })?.rect.y
+      let settingsHeaderY = boxes.first(where: {
+        let t = TextMatch.normalize($0.text)
+        return (t == "설정" || t == "settings") && $0.rect.x < Double(v.width) * 0.35
+      })?.rect.y
+      let candidate = exactMatches.first(where: { b in
+        let afterApps = appsHeaderY.map { b.rect.y > $0 } ?? (b.rect.y > Double(v.height) * 0.14)
+        let beforeSettings = settingsHeaderY.map { b.rect.y < $0 } ?? (b.rect.y < Double(v.height) * 0.85)
+        return afterApps && beforeSettings
+      }) ?? exactMatches.first(where: { $0.rect.y > Double(v.height) * 0.14 && $0.rect.y < Double(v.height) * 0.85 })
+        ?? exactMatches.first
+      let seen = candidate != nil
+      if seen { appHit = candidate; lastView = v }
       ready = seen && seenBefore
       seenBefore = seen
     }
     guard ready else { throw MirrorError.timeout("Spotlight shows no app named \"\(name)\"; nothing was opened") }
-    try await Task.sleep(for: .milliseconds(500))
-    // A Return that arrives as focus changes hands can be dropped; the results would stay up.
+    try await Task.sleep(for: .milliseconds(250))
     let results = await quickThumb()
-    var r = try await pressKey("return")
-    if let results, let now = await quickThumb(), results.settled(now) {
-      Log.info("open_app \(name): Return had no effect; pressing again")
+    var r: ActionResult
+    if let hit = appHit, let v = lastView {
+      // Tap the matched app row directly (more reliable on iOS Korean Spotlight than Return,
+      // which may trigger "검색" or be ignored when Top Hit is not the app).
+      let c = hit.center
+      r = try await tap(x: Double(c.x), y: Double(c.y), normalized: false)
+      if let results, let now = await quickThumb(), results.settled(now) {
+        Log.info("open_app \(name): tap at \(c.x),\(c.y) had no effect; pressing Return")
+        r = try await pressKey("return")
+      }
+      _ = v
+    } else {
       r = try await pressKey("return")
     }
     r.text = "ok: opened \(json(name)) via Spotlight"

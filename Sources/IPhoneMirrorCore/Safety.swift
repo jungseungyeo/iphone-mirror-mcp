@@ -210,6 +210,17 @@ public enum Safety {
     return texts.isEmpty ? nil : texts.joined(separator: " ")
   }
 
+  /// True for blocking overlays (lock/auth/disconnected/in-use), false for dismissible
+  /// macOS feature notices like "iPhone 카메라를 Mac에서 사용할 수 없습니다.".
+  static func isBlockingWindowMessage(_ msg: String) -> Bool {
+    let lower = msg.lowercased()
+    let dismissible = ["카메라", "camera", "마이크", "microphone"]
+    if dismissible.contains(where: { lower.contains($0) }) {
+      return false
+    }
+    return true
+  }
+
   /// Pid of the app that owns the top-most normal window.
   static func frontmostPid() -> pid_t? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)

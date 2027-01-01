@@ -191,6 +191,13 @@ let contentSize = CGSize(width: 330, height: 716)
     #expect(!Safety.isBlocked("Pa", blocked: list))
     #expect(!Safety.isBlocked("anything", blocked: []))
   }
+
+  @Test func blockingWindowMessages() {
+    #expect(!Safety.isBlockingWindowMessage("iPhone 카메라를 Mac에서 사용할 수 없습니다."))
+    #expect(!Safety.isBlockingWindowMessage("iPhone camera is not available on Mac."))
+    #expect(Safety.isBlockingWindowMessage("iPhone에 연결할 수 없음"))
+    #expect(Safety.isBlockingWindowMessage("Touch ID 또는 Mac 암호 입력"))
+  }
 }
 
 @Suite struct ConfigTests {

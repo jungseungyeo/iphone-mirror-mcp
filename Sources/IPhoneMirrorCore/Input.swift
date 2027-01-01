@@ -149,11 +149,38 @@ enum Input {
     try await g.sleep(ms: 150)
     // A synthetic ⌘V arrives on the iPhone as a bare "v", so press the app's own
     // Edit › Paste item; fall back to a full ⌘-down / V / ⌘-up chord.
-    if !pressMenuItem(pid: pid, title: "Paste") {
+    if !["붙여넣기", "Paste"].contains(where: { pressMenuItem(pid: pid, title: $0) }) {
       chord(Keys.v, modifier: Keys.command, flags: .maskCommand)
     }
     // The iPhone pulls the clipboard asynchronously; give it time before restoring.
     try? await Task.sleep(for: .milliseconds(900))
+  }
+
+  /// Presses a native Accessibility button (e.g. "확인" / "OK") inside an app's windows/sheets.
+  static func pressSheetButton(pid: pid_t, titles: [String]) -> Bool {
+    let app = AXUIElementCreateApplication(pid)
+    var wins: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &wins) == .success,
+          let list = wins as? [AXUIElement] else { return false }
+    func walk(_ el: AXUIElement, _ depth: Int) -> Bool {
+      guard depth < 8 else { return false }
+      var role: CFTypeRef?, t: CFTypeRef?
+      AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
+      if (role as? String) == kAXButtonRole {
+        AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &t)
+        if let title = t as? String, titles.contains(where: { $0.caseInsensitiveCompare(title) == .orderedSame }) {
+          return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+        }
+      }
+      var kids: CFTypeRef?
+      if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids) == .success,
+         let children = kids as? [AXUIElement] {
+        for c in children where walk(c, depth + 1) { return true }
+      }
+      return false
+    }
+    for w in list where walk(w, 0) { return true }
+    return false
   }
 
   /// Presses a menu item by title through Accessibility. Searches every menu.
